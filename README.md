@@ -21,6 +21,14 @@ See: https://github.com/NTM-3D/3DConsoleBridge.
 - Windows 10 or later
 - DirectX 11 compatible GPU
 
+## Screenshots
+**Menu:**  
+![Menu](Images/menu.png)  
+
+**Output with overlay activated:**  
+![Output with overlay](Images/overlay_freeview.png)  
+[FSBS version](Images/overlay.png)  
+
 ## Building
 
 ### Prerequisites
