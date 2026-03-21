@@ -8,13 +8,10 @@ See: https://github.com/NTM-3D/3DConsoleBridge.
 
 ## Features
 
-- **Multiple Input Formats**: Support for Frame Packing, Half Side-by-Side, and Half Top-and-Bottom stereoscopic formats
+- **Input Formats**: Support for Frame Packing, Half Side-by-Side, and Half Top-and-Bottom stereoscopic formats
 - **Real-time Stereo Processing**: Direct3D 11 GPU-accelerated stereoscopic transformations
 - **Performance Overlay**: Live FPS and latency monitoring with a minimalist overlay display
 - **Hardware Accelerated Rendering**: Leverages GPU for fast video processing and stereo conversion
-- **Configurable Output**: Supports multi-display setups including 3840x1080 stereoscopic displays
-- **Live Device Detection**: Automatically detects and lists available capture devices
-- **Format Selection**: Dynamic resolution and frame rate selection based on device capabilities
 
 ## System Requirements
 
