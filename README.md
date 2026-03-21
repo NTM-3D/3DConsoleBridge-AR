@@ -20,9 +20,6 @@ See: https://github.com/NTM-3D/3DConsoleBridge.
 
 - Windows 10 or later
 - DirectX 11 compatible GPU
-- CMake 3.25 or higher
-- Microsoft Visual Studio 2022 (or compatible MSVC toolchain)
-- C++20 compatible compiler
 
 ## Building
 
