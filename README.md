@@ -108,6 +108,6 @@ This project uses the following open-source libraries and technologies:
 - **License**: BSD 3-Clause
 - **Website**: https://cmake.org
 
-## License
+---
 
-Unless otherwise specified, this project is provided as-is for research and development purposes.
+For troubleshooting or questions, open an issue in this repository.
