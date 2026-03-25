@@ -41,7 +41,7 @@ public:
       QueryPerformanceCounter(&qpc);
       
       EnterCriticalSection(&m_parent->m_frameLock);
-      m_parent->m_frameCount++;
+      m_parent->m_frameCount.fetch_add(1, std::memory_order_relaxed);
       m_parent->m_lastSampleQPC = qpc;
       LeaveCriticalSection(&m_parent->m_frameLock);
       ComPtr<IMFMediaBuffer> pBuffer;
@@ -66,6 +66,16 @@ public:
 
             m_parent->m_latestSample = pSample;
             m_parent->m_latestFrameSRV = srv;
+            m_parent->m_frameSerial++;
+
+            Capture::LatestFrameInfo frameInfo;
+            frameInfo.srv = srv;
+            frameInfo.serial = m_parent->m_frameSerial;
+            frameInfo.sampleTimeSec = (double)qpc.QuadPart / (double)m_parent->m_qpcFreq.QuadPart;
+            m_parent->m_frameQueue.push_back(frameInfo);
+            while (m_parent->m_frameQueue.size() > m_parent->m_frameQueueMaxSize) {
+              m_parent->m_frameQueue.pop_front();
+            }
             LeaveCriticalSection(&m_parent->m_frameLock);
           }
         }
@@ -227,6 +237,13 @@ Capture::GetSupportedFormats(const std::wstring &symbolicLink) {
 
 bool Capture::StartDevice(const std::wstring &symbolicLink, int formatIndex) {
   m_isStopping = false;
+  EnterCriticalSection(&m_frameLock);
+  m_frameQueue.clear();
+  m_frameSerial = 0;
+  m_frameCount.store(0, std::memory_order_relaxed);
+  m_lastSampleQPC = {0};
+  LeaveCriticalSection(&m_frameLock);
+
   ComPtr<IMFAttributes> pAttributes;
   MFCreateAttributes(&pAttributes, 3);
   pAttributes->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, m_callback.Get());
@@ -281,6 +298,7 @@ void Capture::StopDevice() {
   m_sourceReader.Reset();
   m_latestFrameSRV.Reset();
   m_latestSample.Reset();
+  m_frameQueue.clear();
   m_srvCache.clear();
   LeaveCriticalSection(&m_frameLock);
 
@@ -298,7 +316,30 @@ ComPtr<ID3D11ShaderResourceView> Capture::GetLatestFrameSRV() {
 }
 
 UINT32 Capture::GetInputFrameCount() {
-    return m_frameCount;
+  return m_frameCount.load(std::memory_order_relaxed);
+}
+
+bool Capture::GetLatestFrameInfo(LatestFrameInfo &outInfo) {
+  bool hasFrame = false;
+  EnterCriticalSection(&m_frameLock);
+  outInfo.srv = m_latestFrameSRV;
+  outInfo.serial = m_frameSerial;
+  outInfo.sampleTimeSec = (double)m_lastSampleQPC.QuadPart / (double)m_qpcFreq.QuadPart;
+  hasFrame = (m_latestFrameSRV != nullptr);
+  LeaveCriticalSection(&m_frameLock);
+  return hasFrame;
+}
+
+bool Capture::PopQueuedFrameInfo(LatestFrameInfo &outInfo) {
+  bool hasFrame = false;
+  EnterCriticalSection(&m_frameLock);
+  if (!m_frameQueue.empty()) {
+    outInfo = m_frameQueue.front();
+    m_frameQueue.pop_front();
+    hasFrame = true;
+  }
+  LeaveCriticalSection(&m_frameLock);
+  return hasFrame;
 }
 
 double Capture::GetLastSampleTime() {

@@ -9,6 +9,12 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 
 static App* g_App = nullptr;
 
+namespace {
+constexpr int kSettingsWindowWidth = 260;
+constexpr int kSettingsWindowHeight = 330;
+constexpr int kAppIconResourceId = 101;
+}
+
 App::App() {
     g_App = this;
     m_renderer = std::make_unique<Renderer>();
@@ -39,6 +45,9 @@ App::~App() {
 
 bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
   m_hInstance = hInstance;
+  QueryPerformanceFrequency(&m_qpcFreq);
+
+  HICON appIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(kAppIconResourceId));
 
   WNDCLASSEXW wc = {sizeof(WNDCLASSEXW),
                     CS_CLASSDC,
@@ -46,12 +55,12 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
                     0,
                     0,
                     hInstance,
-                    nullptr,
+                    appIcon,
                     LoadCursor(nullptr, IDC_ARROW),
                     nullptr,
                     nullptr,
                     L"SettingsClass",
-                    nullptr};
+                    appIcon};
   RegisterClassExW(&wc);
 
   wc.lpfnWndProc = OutputWndProc;
@@ -59,7 +68,9 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
   RegisterClassExW(&wc);
 
   m_hwndSettings = CreateWindowW(L"SettingsClass", L"3DConsoleBridge-AR",
-                                 WS_POPUP | WS_BORDER, 100, 100, 260, 310,
+                                 WS_POPUP | WS_BORDER, 100, 100,
+                                 kSettingsWindowWidth,
+                                 kSettingsWindowHeight,
                                  nullptr, nullptr, wc.hInstance, nullptr);
 
   if (!m_hwndSettings)
@@ -70,7 +81,7 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
 
   RefreshDeviceList();
   
-  // Automatic Device Selection rule from GEMINI.md
+  // Automatic select MS2130 capture card if available, otherwise just select the first device
   for (int i = 0; i < (int)m_availableDevices.size(); ++i) {
     if (m_availableDevices[i].name.find(L"USB3.0 UHD") != std::wstring::npos) {
       m_selectedDeviceIdx = i;
@@ -80,7 +91,6 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
 
   if (!m_availableDevices.empty()) {
     RefreshFormatList();
-    // Default to highest resolution at highest refresh rate (GEMINI.md rule)
     int bestIdx = 0;
     for (int i = 1; i < m_availableFormats.size(); ++i) {
       auto &f = m_availableFormats[i];
@@ -103,8 +113,8 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
   (void)io;
   io.IniFilename = nullptr;
 
-  // Load daring bold font for buttons
-  m_boldFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\arialbd.ttf", 16.0f);
+  // Load bold font
+  m_boldFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\arialbd.ttf", 14.0f);
   if (!m_boldFont) io.Fonts->AddFontDefault();
 
   ImGui::StyleColorsDark();
@@ -131,8 +141,7 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
   const char* platName = ioSet.BackendPlatformName;
   const char* rendName = ioSet.BackendRendererName;
 
-  // Create TOTALLY ISOLATED Overlay Context with its own font atlas
-  // Create TOTALLY ISOLATED Overlay Context with its own font atlas
+  // Create overlay context with its own font atlas
   m_overlayContext = ImGui::CreateContext(); 
   ImGui::SetCurrentContext(m_overlayContext);
   ImGui::GetIO().Fonts->AddFontDefault();
@@ -146,7 +155,7 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
   
   ImGui::StyleColorsDark();
 
-  // Create Overlay Texture (1920x1080) - Direct 1:1 mapping in shader
+  // Create overlay texture (1920x1080) - Direct 1:1 mapping in shader
   D3D11_TEXTURE2D_DESC td = {};
   td.Width = 1920;
   td.Height = 1080;
@@ -199,7 +208,7 @@ BOOL CALLBACK MonitorEnumProc(HMONITOR hMonitor, HDC hdcMonitor,
       lprcMonitor->right - lprcMonitor->left == 3840) {
     md->hMonitor = hMonitor;
     md->rect = *lprcMonitor;
-    return FALSE; // Stop enumerating
+    return FALSE;
   }
   return TRUE;
 }
@@ -222,7 +231,7 @@ void App::StartCapture() {
   EnumDisplayMonitors(nullptr, nullptr, MonitorEnumProc,
                       reinterpret_cast<LPARAM>(&targetRect));
 
-  int x = 3840, y = 0, w = 3840, h = 1080; // Secondary by default
+  int x = 3840, y = 0, w = 3840, h = 1080;
   if (targetRect.hMonitor) {
     x = targetRect.rect.left;
     y = targetRect.rect.top;
@@ -235,6 +244,15 @@ void App::StartCapture() {
   if (m_hwndOutput) {
      m_renderer->CreateOutputSwapChain(m_hwndOutput);
      m_bCaptureActive = true;
+      LARGE_INTEGER nowQpc;
+      QueryPerformanceCounter(&nowQpc);
+      m_lastFpsUpdateTime = ((double)nowQpc.QuadPart * 1000.0) / (double)m_qpcFreq.QuadPart;
+      m_lastInputFrameCount = m_capture->GetInputFrameCount();
+      m_outputFrameCount = 0;
+      m_hasLastDequeuedFrameInfo = false;
+      m_captureToSubmitMs = 0.0;
+      m_presentBlockMs = 0.0;
+      m_totalPipelineMs = 0.0;
   } else {
      m_capture->StopDevice();
   }
@@ -270,14 +288,18 @@ void App::RenderSettingsUI() {
   std::string currentDevice = "None";
   if (!m_availableDevices.empty() && m_selectedDeviceIdx < (int)m_availableDevices.size()) {
     std::wstring ws = m_availableDevices[m_selectedDeviceIdx].name;
-    currentDevice = std::string(ws.begin(), ws.end());
+    int size_needed = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.length(), NULL, 0, NULL, NULL);
+    currentDevice.resize(size_needed);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.length(), &currentDevice[0], size_needed, NULL, NULL);
   }
 
   if (ImGui::BeginCombo("##CaptureDeviceCombo", currentDevice.c_str())) {
     for (int i = 0; i < (int)m_availableDevices.size(); ++i) {
       bool is_selected = (m_selectedDeviceIdx == i);
       std::wstring ws = m_availableDevices[i].name;
-      std::string nameStr(ws.begin(), ws.end());
+      int size_needed = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.length(), NULL, 0, NULL, NULL);
+      std::string nameStr(size_needed, ' ');
+      WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.length(), &nameStr[0], size_needed, NULL, NULL);
       if (ImGui::Selectable(nameStr.c_str(), is_selected)) {
         m_selectedDeviceIdx = i;
         RefreshFormatList();
@@ -316,17 +338,20 @@ void App::RenderSettingsUI() {
                IM_ARRAYSIZE(formats));
 
   if (m_inputStereoMode == 0) {
-    ImGui::SliderInt("##FPLines", &m_fpBlankingLines, 1, 90);
-  } else {
-    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
+    ImGui::SliderInt("##FPTopLines", &m_fpTopEyeLines, 500, 550, "Top eye lines: %d");
+    ImGui::SliderInt("##FPBottomLines", &m_fpBottomEyeLines, 500, 550, "Bottom eye lines: %d");
+    ImGui::SliderFloat("##FPEyeAlign", &m_fpEyeAlign, -5.0f, 5.0f, "Eye align: %.2f");
   }
 
-  ImGui::Dummy(ImVec2(0.0f, 10.0f));
-
   float windowWidth = ImGui::GetWindowSize().x;
-  float windowHeight = ImGui::GetWindowSize().y;
   float buttonWidth = (windowWidth - 24.0f) * 0.5f;
   float buttonHeight = 38.0f;
+  float currentY = ImGui::GetCursorPosY();
+  float availableY = ImGui::GetContentRegionAvail().y;
+  if (availableY > buttonHeight) {
+    float centeredY = currentY + (availableY - buttonHeight) * 0.5f;
+    ImGui::SetCursorPosY(centeredY);
+  }
 
   ImGui::SetCursorPosX((windowWidth - buttonWidth) * 0.5f);
 
@@ -372,20 +397,31 @@ int App::Run() {
       if (msg.message == WM_QUIT) m_bRunning = false;
     } else {
       // Pass 1: Settings UI (Interactive)
-      ImGui::SetCurrentContext(m_imguiContext);
-      ImGui::GetIO().DisplaySize = ImVec2(260, 310);
-      ImGui_ImplWin32_NewFrame();
-      ImGui_ImplDX11_NewFrame();
-      ImGui::NewFrame();
-      if (m_hwndSettings && IsWindowVisible(m_hwndSettings)) {
-        RenderSettingsUI();
+      bool shouldRenderSettings = (m_hwndSettings && IsWindowVisible(m_hwndSettings));
+      if (shouldRenderSettings && m_bCaptureActive) {
+        DWORD nowMs = GetTickCount();
+        if ((nowMs - m_lastSettingsPresentTickMs) < m_captureSettingsPresentIntervalMs) {
+          shouldRenderSettings = false;
+        } else {
+          m_lastSettingsPresentTickMs = nowMs;
+        }
       }
-      ImGui::Render();
-      
-      if (m_hwndSettings && IsWindowVisible(m_hwndSettings)) {
-          m_renderer->BeginSettingsFrame();
-          ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-          m_renderer->EndSettingsFrame();
+
+      if (shouldRenderSettings) {
+        ImGui::SetCurrentContext(m_imguiContext);
+        RECT rc = {};
+        GetClientRect(m_hwndSettings, &rc);
+        ImGui::GetIO().DisplaySize =
+            ImVec2((float)(rc.right - rc.left), (float)(rc.bottom - rc.top));
+        ImGui_ImplWin32_NewFrame();
+        ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        RenderSettingsUI();
+        ImGui::Render();
+
+        m_renderer->BeginSettingsFrame();
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        m_renderer->EndSettingsFrame();
       }
 
       // Pass 2: Performance Overlay (Non-interactive)
@@ -412,7 +448,7 @@ int App::Run() {
       if (m_bCaptureActive && m_hwndOutput) {
         RenderOutput();
       }
-      
+
       Sleep(1);
     }
   }
@@ -422,34 +458,57 @@ int App::Run() {
 void App::RenderOutput() {
   if (!m_hwndOutput) return;
 
-  m_outputFrameCount++;
-  DWORD currentTime = GetTickCount();
-  if (currentTime - m_lastFpsUpdateTime >= 1000) {
-      UINT32 currentInputCount = m_capture->GetInputFrameCount();
-      m_inputFps = (double)(currentInputCount - m_lastInputFrameCount) * 1000.0 / (currentTime - m_lastFpsUpdateTime);
-      m_lastInputFrameCount = currentInputCount;
-      
-      m_outputFps = (double)m_outputFrameCount * 1000.0 / (currentTime - m_lastFpsUpdateTime);
-      m_outputFrameCount = 0;
-      m_lastFpsUpdateTime = currentTime;
+  LARGE_INTEGER currentTime;
+  QueryPerformanceCounter(&currentTime);
+  double currentTimeMs = (double)currentTime.QuadPart * 1000.0 / (double)m_qpcFreq.QuadPart;
+
+  Capture::LatestFrameInfo frameInfo;
+  bool hasFrame = m_capture->GetLatestFrameInfo(frameInfo);
+
+  if (hasFrame) {
+    m_lastDequeuedFrameInfo = frameInfo;
+    m_hasLastDequeuedFrameInfo = true;
+  } else if (m_hasLastDequeuedFrameInfo) {
+    frameInfo = m_lastDequeuedFrameInfo;
+    hasFrame = true;
   }
 
-  // Calculate transformation latency with moving average for stability (only if sample exists)
-  double lastSampleTime = m_capture->GetLastSampleTime();
-  if (lastSampleTime > 0.0) {
-      LARGE_INTEGER qpc, freq;
-      QueryPerformanceCounter(&qpc);
-      QueryPerformanceFrequency(&freq);
-      double newLatency = ( (double)qpc.QuadPart / freq.QuadPart - lastSampleTime ) * 1000.0;
-      if (m_latencyMs < 0.01) m_latencyMs = newLatency;
-      else m_latencyMs = m_latencyMs * 0.95 + newLatency * 0.05;
-  } else {
-      m_latencyMs = 0.0;
+  if (hasFrame && frameInfo.sampleTimeSec > 0.0) {
+    double nowSec = (double)currentTime.QuadPart / (double)m_qpcFreq.QuadPart;
+    double captureToSubmit = (nowSec - frameInfo.sampleTimeSec) * 1000.0;
+    if (m_captureToSubmitMs < 0.01) m_captureToSubmitMs = captureToSubmit;
+    else m_captureToSubmitMs = m_captureToSubmitMs * 0.9 + captureToSubmit * 0.1;
   }
-  auto frameSRV = m_capture->GetLatestFrameSRV();
-  m_renderer->RenderOutputFrame(frameSRV, m_bShowOverlay ? m_overlaySRV : nullptr, 
-      static_cast<InputStereoMode>(m_inputStereoMode), 
-      m_fpBlankingLines, m_bBypassTransformation, m_bShowOverlay, 0.005f);
+
+  double presentBlockMs = 0.0;
+  bool presented = m_renderer->RenderOutputFrame(
+      frameInfo.srv, m_bShowOverlay ? m_overlaySRV : nullptr,
+      static_cast<InputStereoMode>(m_inputStereoMode),
+      m_inputHalfFull, m_fullBarSize, m_fpTopEyeLines, m_fpBottomEyeLines,
+      m_fpEyeAlign,
+      m_bBypassTransformation, m_bShowOverlay, 0.005f, &presentBlockMs);
+
+  if (presented) {
+    m_outputFrameCount++;
+
+    if (m_presentBlockMs < 0.01) m_presentBlockMs = presentBlockMs;
+    else m_presentBlockMs = m_presentBlockMs * 0.9 + presentBlockMs * 0.1;
+    m_totalPipelineMs = m_captureToSubmitMs + m_presentBlockMs;
+    m_latencyMs = m_totalPipelineMs;
+  }
+
+  if (currentTimeMs - m_lastFpsUpdateTime >= 1000.0) {
+    double intervalMs = currentTimeMs - m_lastFpsUpdateTime;
+    UINT32 currentInputCount = m_capture->GetInputFrameCount();
+    UINT32 inputDelta = currentInputCount - m_lastInputFrameCount;
+
+    m_inputFps = ((double)inputDelta * 1000.0) / intervalMs;
+    m_outputFps = ((double)m_outputFrameCount * 1000.0) / intervalMs;
+
+    m_lastInputFrameCount = currentInputCount;
+    m_outputFrameCount = 0;
+    m_lastFpsUpdateTime = currentTimeMs;
+  }
 }
 
 void App::RenderPerformanceOverlay() {
@@ -459,18 +518,27 @@ void App::RenderPerformanceOverlay() {
     ImU32 textColor = IM_COL32(255, 255, 255, 255);
     ImU32 boxColor = IM_COL32(0, 0, 0, 115); // 45% alpha black
     
-    char lines[3][64];
-    sprintf(lines[0], "Input : %.1f FPS", m_inputFps);
-    sprintf(lines[1], "Output: %.1f FPS", m_outputFps);
-    sprintf(lines[2], "Latency: %.2f ms", m_latencyMs);
+    char lines[3][96];
+    snprintf(lines[0], sizeof(lines[0]), "Input : %.1f FPS", m_inputFps);
+    snprintf(lines[1], sizeof(lines[1]), "Output: %.1f FPS", m_outputFps);
+    snprintf(lines[2], sizeof(lines[2]), "Latency: %.2f ms", m_latencyMs);
 
-    // Calculate box width based on first line + 12px padding
+    // Keep panel compact but stable using fixed reference text widths.
     ImFont* font = ImGui::GetFont();
     float fontSize = ImGui::GetFontSize();
-    ImVec2 firstLineSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, lines[0]);
-    
-    float boxWidth = firstLineSize.x + 24.0f; // 12px left + 12px right padding
-    float boxHeight = 76.0f; // 12px top + 3 lines*20px + 12px bottom = 12 + 60 + 12 = 84, rounded to 76
+    const char* refs[3] = {
+      "Input : 00.0 FPS",
+      "Output: 00.0 FPS",
+      "Latency: 12.44 ms"
+    };
+    float maxTextWidth = 0.0f;
+    for (int i = 0; i < 3; i++) {
+      ImVec2 refSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, refs[i]);
+      if (refSize.x > maxTextWidth) maxTextWidth = refSize.x;
+    }
+
+    float boxWidth = maxTextWidth + 24.0f; // 12px padding on left and right
+    float boxHeight = 78.0f;
     float posX = 1920.0f - boxWidth - 40.0f;
     float posY = 40.0f;
     

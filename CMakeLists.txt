@@ -25,6 +25,7 @@ add_executable(${EXEC_NAME} WIN32
     src/App.cpp
     src/Renderer.cpp
     src/Capture.cpp
+    src/app.rc
 )
 
 # ImGui sources we need for DX11 and Win32

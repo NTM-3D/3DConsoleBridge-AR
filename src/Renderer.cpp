@@ -6,11 +6,14 @@
 
 __declspec(align(16)) struct StereoConfig {
   int InputMode;
-  int FPBlankingLines;
+  int InputHalfFull;
   int Bypass;
   int ShowOverlay;
+  int FPTopEyeLines;
+  int FPBottomEyeLines;
+  float FullBarSize;
+  float FPEyeAlign;
   float OverlayParallax;
-  float Padding[3];
 };
 
 const char *g_ShaderCode = R"(
@@ -21,11 +24,14 @@ SamplerState SamplerPoint : register(s1);
 
 cbuffer StereoConfig : register(b1) {
     int InputMode;
-    int FPBlankingLines;
+    int InputHalfFull;
     int Bypass;
     int ShowOverlay;
+    int FPTopEyeLines;
+    int FPBottomEyeLines;
+    float FullBarSize;
+    float FPEyeAlign;
     float OverlayParallax;
-    float Padding3[3];
 }
 
 struct VSInput { uint vertexID : SV_VertexID; };
@@ -48,19 +54,33 @@ float4 PSMain(PSInput input) : SV_Target {
     if (Bypass != 0) {
         sampleUV = eyeUV;
     } else if (InputMode == 0) { // Frame Packing
-        float width, height;
-        InputTexture.GetDimensions(width, height);
-        float leftCenterY  = 12.0f / 49.0f + 2.0f / height;
-        float rightCenterY = 37.0f / 49.0f + 2.0f / height;
-        float windowHeight = (height - float(FPBlankingLines)) / (height * 2.0f);
-        sampleUV.x = eyeUV.x;
-        float rootY = isLeft ? leftCenterY : rightCenterY;
-        sampleUV.y = rootY + (eyeUV.y - 0.5f) * windowHeight;
+      float width, totalLines;
+      InputTexture.GetDimensions(width, totalLines);
+      float topLines = clamp(float(FPTopEyeLines), 1.0f, totalLines - 1.0f);
+      float bottomLines = clamp(float(FPBottomEyeLines), 1.0f, totalLines - 1.0f);
+      float bottomStart = totalLines - bottomLines;
+
+      float sharedUsable = max(1.0f, min(topLines, bottomLines));
+
+      float span = max(1.0f, sharedUsable - 1.0f);
+      float leftLine = eyeUV.y * span;
+      float rightLineBase = bottomStart;
+      float rightLine = rightLineBase + FPEyeAlign + eyeUV.y * span;
+      rightLine = clamp(rightLine, rightLineBase, totalLines - 1.0f);
+
+      sampleUV.x = eyeUV.x;
+      sampleUV.y = isLeft ? ((leftLine + 0.5f) / totalLines) : ((rightLine + 0.5f) / totalLines);
     } else if (InputMode == 1) { // Half SBS
+      float srcY = (InputHalfFull != 0)
+        ? (eyeUV.y * (1.0f - 2.0f * FullBarSize) + FullBarSize)
+        : eyeUV.y;
         sampleUV.x = isLeft ? (eyeUV.x * 0.5f) : (eyeUV.x * 0.5f + 0.5f);
-        sampleUV.y = eyeUV.y;
+      sampleUV.y = srcY;
     } else if (InputMode == 2) { // Half TAB
-        sampleUV.x = eyeUV.x;
+      float srcX = (InputHalfFull != 0)
+        ? (eyeUV.x * (1.0f - 2.0f * FullBarSize) + FullBarSize)
+        : eyeUV.x;
+      sampleUV.x = srcX;
         sampleUV.y = isLeft ? (eyeUV.y * 0.5f) : (eyeUV.y * 0.5f + 0.5f);
     } else {
         sampleUV = eyeUV;
@@ -224,12 +244,16 @@ void Renderer::EndSettingsFrame() {
   m_swapChainSettings->Present(1, 0); // VSync enabled for UI
 }
 
-void Renderer::RenderOutputFrame(Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inputTexture,
+bool Renderer::RenderOutputFrame(Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inputTexture,
                                  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlayTexture,
-                                 InputStereoMode mode, int fpBlankingLines,
-                                 bool bypass, bool showOverlay, float parallax) {
+                                 InputStereoMode mode, int inputHalfFull,
+                                 float fullBarSize, int fpTopEyeLines,
+                                 int fpBottomEyeLines,
+                                 float fpEyeAlign,
+                                 bool bypass, bool showOverlay, float parallax,
+                                 double *outPresentBlockMs) {
   if (!m_rtvOutput || !m_swapChainOutput)
-    return;
+    return false;
 
   // 1. Reset pipeline state to clear ImGui pollution
   m_context->RSSetScissorRects(0, nullptr);
@@ -253,9 +277,13 @@ void Renderer::RenderOutputFrame(Microsoft::WRL::ComPtr<ID3D11ShaderResourceView
     if (SUCCEEDED(m_context->Map(m_cbStereo.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource))) {
       StereoConfig *config = (StereoConfig *)mappedResource.pData;
       config->InputMode = (int)mode;
-      config->FPBlankingLines = fpBlankingLines;
+      config->InputHalfFull = inputHalfFull;
       config->Bypass = bypass ? 1 : 0;
       config->ShowOverlay = showOverlay ? 1 : 0;
+      config->FPTopEyeLines = fpTopEyeLines;
+      config->FPBottomEyeLines = fpBottomEyeLines;
+      config->FullBarSize = fullBarSize;
+      config->FPEyeAlign = fpEyeAlign;
       config->OverlayParallax = parallax;
       m_context->Unmap(m_cbStereo.Get(), 0);
     }
@@ -280,5 +308,13 @@ void Renderer::RenderOutputFrame(Microsoft::WRL::ComPtr<ID3D11ShaderResourceView
     m_context->PSSetShaderResources(0, 2, nullSRVs);
   }
 
-  m_swapChainOutput->Present(1, 0);
+  LARGE_INTEGER t0, t1, freq;
+  QueryPerformanceCounter(&t0);
+  HRESULT hr = m_swapChainOutput->Present(1, 0);
+  QueryPerformanceCounter(&t1);
+  QueryPerformanceFrequency(&freq);
+  if (outPresentBlockMs) {
+    *outPresentBlockMs = ((double)(t1.QuadPart - t0.QuadPart) * 1000.0) / (double)freq.QuadPart;
+  }
+  return SUCCEEDED(hr);
 }

@@ -21,10 +21,14 @@ public:
   void BeginSettingsFrame();
   void EndSettingsFrame();
 
-  void RenderOutputFrame(Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inputTexture,
+  bool RenderOutputFrame(Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> inputTexture,
                          Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlayTexture,
-                         InputStereoMode mode, int fpBlankingLines,
-                         bool bypass, bool showOverlay, float parallax);
+                         InputStereoMode mode, int inputHalfFull,
+                         float fullBarSize, int fpTopEyeLines,
+                         int fpBottomEyeLines,
+                         float fpEyeAlign,
+                         bool bypass, bool showOverlay, float parallax,
+                         double *outPresentBlockMs = nullptr);
 
   ComPtr<ID3D11Device> GetDevice() const { return m_device; }
   ComPtr<ID3D11DeviceContext> GetContext() const { return m_context; }

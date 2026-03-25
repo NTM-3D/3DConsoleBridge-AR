@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <cstdint>
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -54,7 +55,11 @@ private:
   int m_selectedDeviceIdx = 0;
   int m_selectedFormatIdx = 0;
   int m_inputStereoMode = 0; // 0=Frame Packing, 1=Half SBS, 2=Half TAB
-  int m_fpBlankingLines = 45;
+  int m_inputHalfFull = 0;   // 0=Half, 1=Full
+  float m_fullBarSize = 0.25f;
+  int m_fpTopEyeLines = 529;
+  int m_fpBottomEyeLines = 528;
+  float m_fpEyeAlign = -1.0f;
   bool m_bBypassTransformation = false;
   bool m_bShowOverlay = false;
 
@@ -66,8 +71,16 @@ private:
   double m_outputFps = 0.0;
   double m_latencyMs = 0.0;
   UINT32 m_outputFrameCount = 0;
+  double m_captureToSubmitMs = 0.0;
+  double m_presentBlockMs = 0.0;
+  double m_totalPipelineMs = 0.0;
+  Capture::LatestFrameInfo m_lastDequeuedFrameInfo;
+  bool m_hasLastDequeuedFrameInfo = false;
   UINT32 m_lastInputFrameCount = 0;
-  DWORD m_lastFpsUpdateTime = 0;
+  double m_lastFpsUpdateTime = 0.0;
+  LARGE_INTEGER m_qpcFreq = {0};
+  DWORD m_lastSettingsPresentTickMs = 0;
+  DWORD m_captureSettingsPresentIntervalMs = 66; // ~15 FPS settings UI while capture is active
 
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_overlayRTV;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_overlaySRV;

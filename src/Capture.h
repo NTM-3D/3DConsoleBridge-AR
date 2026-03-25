@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
+#include <deque>
 #include <d3d11.h>
 #include <map>
 #include <mfapi.h>
@@ -29,6 +31,12 @@ class CaptureCallback; // Custom IMFSourceReaderCallback implementation
 
 class Capture {
 public:
+  struct LatestFrameInfo {
+    ComPtr<ID3D11ShaderResourceView> srv;
+    uint64_t serial = 0;
+    double sampleTimeSec = 0.0;
+  };
+
   Capture();
   ~Capture();
 
@@ -44,6 +52,8 @@ public:
 
   // The Renderer will pull the latest texture from here during RenderOutput
   ComPtr<ID3D11ShaderResourceView> GetLatestFrameSRV();
+  bool GetLatestFrameInfo(LatestFrameInfo &outInfo);
+  bool PopQueuedFrameInfo(LatestFrameInfo &outInfo);
   UINT32 GetInputFrameCount();
   double GetLastSampleTime();
 
@@ -58,10 +68,13 @@ private:
   ComPtr<IMFSample> m_latestSample;
   std::map<ID3D11Texture2D *, ComPtr<ID3D11ShaderResourceView>> m_srvCache;
   ComPtr<ID3D11ShaderResourceView> m_latestFrameSRV;
+  std::deque<LatestFrameInfo> m_frameQueue;
+  size_t m_frameQueueMaxSize = 1;
   CRITICAL_SECTION m_frameLock;
   std::atomic<bool> m_isStopping{false};
 
-  UINT32 m_frameCount = 0;
+  std::atomic<UINT32> m_frameCount{0};
+  uint64_t m_frameSerial = 0;
   LARGE_INTEGER m_qpcFreq;
   LARGE_INTEGER m_lastSampleQPC = {0};
 
