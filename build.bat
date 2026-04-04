@@ -35,8 +35,32 @@ if not exist build (
 REM Configure the project
 echo Configuring CMake...
 cd build
-cmake .. -G "Visual Studio 17 2022"
-if !errorlevel! neq 0 (
+set CONFIG_OK=0
+
+if exist CMakeCache.txt del /f /q CMakeCache.txt >nul 2>nul
+if exist CMakeFiles rmdir /s /q CMakeFiles >nul 2>nul
+cmake .. -G "Visual Studio 18 2026" -A x64
+if !errorlevel! equ 0 (
+    set CONFIG_OK=1
+) else (
+    echo Visual Studio 18 2026 generator not usable, trying Visual Studio 17 2022...
+    if exist CMakeCache.txt del /f /q CMakeCache.txt >nul 2>nul
+    if exist CMakeFiles rmdir /s /q CMakeFiles >nul 2>nul
+    cmake .. -G "Visual Studio 17 2022" -A x64
+    if !errorlevel! equ 0 (
+        set CONFIG_OK=1
+    ) else (
+        echo Visual Studio 17 2022 generator not usable, trying default generator...
+        if exist CMakeCache.txt del /f /q CMakeCache.txt >nul 2>nul
+        if exist CMakeFiles rmdir /s /q CMakeFiles >nul 2>nul
+        cmake ..
+        if !errorlevel! equ 0 (
+            set CONFIG_OK=1
+        )
+    )
+)
+
+if !CONFIG_OK! neq 1 (
     echo Error: CMake configuration failed
     cd ..
     exit /b 1

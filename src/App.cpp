@@ -4,6 +4,7 @@
 #include "Renderer.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
+#include <algorithm>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -13,6 +14,71 @@ namespace {
 constexpr int kSettingsWindowWidth = 260;
 constexpr int kSettingsWindowHeight = 330;
 constexpr int kAppIconResourceId = 101;
+constexpr const wchar_t* kAppRegKey = L"Software\\NTM-3D\\3DConsoleBridge-AR";
+constexpr const wchar_t* kRegValueWindowX = L"SettingsWindowX";
+constexpr const wchar_t* kRegValueWindowY = L"SettingsWindowY";
+
+bool LoadSettingsWindowPosition(int &x, int &y) {
+  HKEY hKey = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, kAppRegKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+    return false;
+  }
+
+  DWORD valueX = 0;
+  DWORD valueY = 0;
+  DWORD typeX = 0;
+  DWORD typeY = 0;
+  DWORD sizeX = sizeof(DWORD);
+  DWORD sizeY = sizeof(DWORD);
+  const LONG readX = RegQueryValueExW(hKey, kRegValueWindowX, nullptr, &typeX,
+                                      reinterpret_cast<LPBYTE>(&valueX), &sizeX);
+  const LONG readY = RegQueryValueExW(hKey, kRegValueWindowY, nullptr, &typeY,
+                                      reinterpret_cast<LPBYTE>(&valueY), &sizeY);
+  RegCloseKey(hKey);
+
+  if (readX != ERROR_SUCCESS || readY != ERROR_SUCCESS ||
+      typeX != REG_DWORD || typeY != REG_DWORD) {
+    return false;
+  }
+
+  const int loadedX = static_cast<int>(valueX);
+  const int loadedY = static_cast<int>(valueY);
+
+  const int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  const int vWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  const int vHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  const int minX = vLeft;
+  const int minY = vTop;
+  const int maxX = vLeft + vWidth - kSettingsWindowWidth;
+  const int maxY = vTop + vHeight - kSettingsWindowHeight;
+
+  x = (loadedX < minX) ? minX : ((loadedX > maxX) ? maxX : loadedX);
+  y = (loadedY < minY) ? minY : ((loadedY > maxY) ? maxY : loadedY);
+  return true;
+}
+
+void SaveSettingsWindowPosition(HWND hWnd) {
+  RECT rc = {};
+  if (!GetWindowRect(hWnd, &rc)) {
+    return;
+  }
+
+  HKEY hKey = nullptr;
+  DWORD disposition = 0;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, kAppRegKey, 0, nullptr, 0,
+                      KEY_WRITE, nullptr, &hKey, &disposition) != ERROR_SUCCESS) {
+    return;
+  }
+
+  const DWORD valueX = static_cast<DWORD>(rc.left);
+  const DWORD valueY = static_cast<DWORD>(rc.top);
+  RegSetValueExW(hKey, kRegValueWindowX, 0, REG_DWORD,
+                 reinterpret_cast<const BYTE*>(&valueX), sizeof(DWORD));
+  RegSetValueExW(hKey, kRegValueWindowY, 0, REG_DWORD,
+                 reinterpret_cast<const BYTE*>(&valueY), sizeof(DWORD));
+  RegCloseKey(hKey);
+}
 }
 
 App::App() {
@@ -67,8 +133,12 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
   wc.lpszClassName = L"OutputClass";
   RegisterClassExW(&wc);
 
+  int settingsX = 100;
+  int settingsY = 100;
+  LoadSettingsWindowPosition(settingsX, settingsY);
+
   m_hwndSettings = CreateWindowW(L"SettingsClass", L"3DConsoleBridge-AR",
-                                 WS_POPUP | WS_BORDER, 100, 100,
+                                 WS_POPUP | WS_BORDER, settingsX, settingsY,
                                  kSettingsWindowWidth,
                                  kSettingsWindowHeight,
                                  nullptr, nullptr, wc.hInstance, nullptr);
@@ -81,30 +151,25 @@ bool App::Initialize(HINSTANCE hInstance, int nCmdShow) {
 
   RefreshDeviceList();
   
-  // Automatic select MS2130 capture card if available, otherwise just select the first device
+  // Auto-select preferred capture device.
+  // Priority:
+  //  1) USB3 PLUS Video
+  //  2) USB3.0 UHD
+  int plusIdx = -1;
+  int uhdIdx = -1;
   for (int i = 0; i < (int)m_availableDevices.size(); ++i) {
-    if (m_availableDevices[i].name.find(L"USB3.0 UHD") != std::wstring::npos) {
-      m_selectedDeviceIdx = i;
-      break;
+    if (plusIdx < 0 && m_availableDevices[i].name.find(L"USB3 PLUS Video") != std::wstring::npos) {
+      plusIdx = i;
+    }
+    if (uhdIdx < 0 && m_availableDevices[i].name.find(L"USB3.0 UHD") != std::wstring::npos) {
+      uhdIdx = i;
     }
   }
+  if (plusIdx >= 0) m_selectedDeviceIdx = plusIdx;
+  else if (uhdIdx >= 0) m_selectedDeviceIdx = uhdIdx;
 
   if (!m_availableDevices.empty()) {
     RefreshFormatList();
-    int bestIdx = 0;
-    for (int i = 1; i < m_availableFormats.size(); ++i) {
-      auto &f = m_availableFormats[i];
-      auto &b = m_availableFormats[bestIdx];
-      if (f.width * f.height > b.width * b.height) {
-        bestIdx = i;
-      } else if (f.width * f.height == b.width * b.height) {
-        if ((double)f.fpsNumerator / f.fpsDenominator >
-            (double)b.fpsNumerator / b.fpsDenominator) {
-          bestIdx = i;
-        }
-      }
-    }
-    m_selectedFormatIdx = bestIdx;
   }
 
   m_imguiContext = ImGui::CreateContext();
@@ -189,9 +254,33 @@ void App::RefreshDeviceList() {
 void App::RefreshFormatList() {
     if (m_selectedDeviceIdx >= 0 && m_selectedDeviceIdx < (int)m_availableDevices.size()) {
         m_availableFormats = m_capture->GetSupportedFormats(m_availableDevices[m_selectedDeviceIdx].symbolicLink);
-        m_selectedFormatIdx = 0; 
+
+        std::sort(m_availableFormats.begin(), m_availableFormats.end(),
+          [](const CaptureFormat &a, const CaptureFormat &b) {
+            const uint64_t areaA = static_cast<uint64_t>(a.width) * static_cast<uint64_t>(a.height);
+            const uint64_t areaB = static_cast<uint64_t>(b.width) * static_cast<uint64_t>(b.height);
+            if (areaA != areaB) return areaA > areaB;
+
+            const uint64_t lhs = static_cast<uint64_t>(a.fpsNumerator) * static_cast<uint64_t>(b.fpsDenominator);
+            const uint64_t rhs = static_cast<uint64_t>(b.fpsNumerator) * static_cast<uint64_t>(a.fpsDenominator);
+            if (lhs != rhs) return lhs > rhs;
+
+            if (a.width != b.width) return a.width > b.width;
+            return a.height > b.height;
+          });
+
+        m_selectedFormatIdx = 0;
+        for (int i = 0; i < (int)m_availableFormats.size(); ++i) {
+          const auto &f = m_availableFormats[i];
+          if (f.width == 1920 && f.height == 1080 &&
+              static_cast<uint64_t>(f.fpsNumerator) == static_cast<uint64_t>(60) * static_cast<uint64_t>(f.fpsDenominator)) {
+            m_selectedFormatIdx = i;
+            break;
+          }
+        }
     } else {
         m_availableFormats.clear();
+        m_selectedFormatIdx = 0;
     }
 }
 
@@ -573,6 +662,11 @@ LRESULT CALLBACK App::SettingsWndProc(HWND hWnd, UINT msg, WPARAM wParam,
   }
   
   switch (msg) {
+  case WM_MOVE:
+    if (g_App && hWnd == g_App->m_hwndSettings && !IsIconic(hWnd)) {
+      SaveSettingsWindowPosition(hWnd);
+    }
+    return 0;
   case WM_NCHITTEST: {
     LRESULT hit = DefWindowProcW(hWnd, msg, wParam, lParam);
     if (hit == HTCLIENT) {
